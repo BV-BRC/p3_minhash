@@ -1,11 +1,53 @@
 [Unit]
-Description=Minhash service
-After=network.target 
+Description=BV-BRC Minhash service (Similar Genome Finder, JSONRPC port [% kb_service_port %])
+# Sketch files are read from NFS (/vol) or the local sketch volume, so wait for
+# the network and remote mounts to be up before starting.
+After=network-online.target remote-fs.target
+Wants=network-online.target
+# The service runs as svcbvbrc:cels, which are NOT local /etc/passwd entries --
+# they come from LDAP via nslcd (cached by nscd); see `getent passwd svcbvbrc`.
+# If this unit starts before the name service answers NSS lookups, systemd fails
+# credential setup with "Failed to determine user credentials"/unknown user and
+# the service does not come up at boot.
+#
+# nss-user-lookup.target is the generic sync point, but on this infrastructure the
+# SysV-generated nslcd unit does NOT order itself Before it, so the target alone is
+# not enough -- the real providers must be named explicitly. Ordering After a unit
+# that does not exist on a given host is harmless, so sssd.service is listed too for
+# any BV-BRC host that uses SSSD instead. The ExecStartPre gate below is the actual
+# guarantee; this ordering just avoids a guaranteed first-start failure.
+After=nss-user-lookup.target nslcd.service nscd.service sssd.service
+Wants=nslcd.service
+# A slow directory at boot can fail the first few starts; widen the start-limit
+# window so Restart keeps retrying instead of wedging the unit in "failed".
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
 [Service]
-ExecStart=[% kb_top %]/services/[% kb_service_dir %]/start_service
+# start_service runs starman with --daemonize (double-forks, writes the pid file),
+# so this is a forking service and systemd tracks the main pid via PIDFile.
 Type=forking
 User=svcbvbrc
 Group=cels
+PIDFile=[% kb_top %]/services/[% kb_service_dir %]/service.pid
+WorkingDirectory=[% kb_top %]/services/[% kb_service_dir %]
+# Wait until the run-as user AND group actually resolve via NSS before the main
+# process starts -- ordering After=nslcd only means the daemon launched, not that
+# LDAP is answering yet. The leading '+' runs this check as root, so it cannot
+# itself trip the unknown-user failure it is guarding against. Waits up to 60s,
+# then fails cleanly so Restart= retries (see StartLimit* above) instead of
+# bringing the service up under a half-initialized name service.
+ExecStartPre=+/bin/sh -c 'for i in $(seq 1 30); do getent passwd svcbvbrc >/dev/null 2>&1 && getent group cels >/dev/null 2>&1 && exit 0; sleep 2; done; echo "minhash: svcbvbrc/cels not resolvable via NSS after 60s -- is nslcd/LDAP up?" >&2; exit 1'
+ExecStart=[% kb_top %]/services/[% kb_service_dir %]/start_service
+ExecStop=[% kb_top %]/services/[% kb_service_dir %]/stop_service
+# starman reloads its workers on HUP.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# stop_service sends QUIT and waits for workers to drain; give them room before
+# systemd escalates to SIGKILL.
+TimeoutStopSec=120
+LimitNOFILE=65536
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
