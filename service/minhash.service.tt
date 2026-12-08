@@ -5,8 +5,10 @@ Description=BV-BRC Minhash service (Similar Genome Finder, JSONRPC port [% kb_se
 # NOT sufficient when /vol is an automount (the mount is instantiated on first
 # access), which fails the first boot attempt with "perl: not found" (exit 127)
 # and leaves Restart= to recover it a few seconds later. RequiresMountsFor pulls
-# in and waits for the exact mount units backing those paths, so the first attempt
-# succeeds cleanly.
+# in and orders after the exact mount units backing those paths. This narrows the
+# window but does NOT close it: a .mount can report active before its contents are
+# reachable (NFS attribute/handle lag), so the ExecStartPre perl-wait below is the
+# actual guarantee.
 RequiresMountsFor=[% kb_top %] [% kb_runtime %]
 After=network-online.target remote-fs.target
 Wants=network-online.target
@@ -44,6 +46,14 @@ WorkingDirectory=[% kb_top %]/services/[% kb_service_dir %]
 # then fails cleanly so Restart= retries (see StartLimit* above) instead of
 # bringing the service up under a half-initialized name service.
 ExecStartPre=+/bin/sh -c 'for i in $(seq 1 30); do getent passwd svcbvbrc >/dev/null 2>&1 && getent group cels >/dev/null 2>&1 && exit 0; sleep 2; done; echo "minhash: svcbvbrc/cels not resolvable via NSS after 60s -- is nslcd/LDAP up?" >&2; exit 1'
+# Wait until the perl interpreter is actually executable before launching. Observed
+# on lime: RequiresMountsFor ordered the unit after vol-patric3.mount, yet the first
+# boot attempt still died "perl: not found" (127) -- the mount reports active before
+# its contents are reachable (NFS lag / symlinked runtime on a later mount), and
+# Restart= then recovered it ~5s later. Accessing the path here also triggers an
+# automount if one is in play. Runs as the service user (no '+') so it sees the same
+# NFS squashing the daemon will; the NSS gate above guarantees that user resolves.
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do [ -x [% kb_runtime %]/bin/perl ] && exit 0; sleep 2; done; echo "minhash: [% kb_runtime %]/bin/perl not executable after 60s -- is the runtime mount up?" >&2; exit 1'
 ExecStart=[% kb_top %]/services/[% kb_service_dir %]/start_service
 ExecStop=[% kb_top %]/services/[% kb_service_dir %]/stop_service
 # starman reloads its workers on HUP.
