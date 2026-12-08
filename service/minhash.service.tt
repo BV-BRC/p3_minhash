@@ -1,7 +1,13 @@
 [Unit]
 Description=BV-BRC Minhash service (Similar Genome Finder, JSONRPC port [% kb_service_port %])
-# Sketch files are read from NFS (/vol) or the local sketch volume, so wait for
-# the network and remote mounts to be up before starting.
+# The perl runtime lives under [% kb_runtime %] (typically NFS on /vol) and the
+# deployment + sketch data under [% kb_top %]. remote-fs.target/network-online are
+# NOT sufficient when /vol is an automount (the mount is instantiated on first
+# access), which fails the first boot attempt with "perl: not found" (exit 127)
+# and leaves Restart= to recover it a few seconds later. RequiresMountsFor pulls
+# in and waits for the exact mount units backing those paths, so the first attempt
+# succeeds cleanly.
+RequiresMountsFor=[% kb_top %] [% kb_runtime %]
 After=network-online.target remote-fs.target
 Wants=network-online.target
 # The service runs as svcbvbrc:cels, which are NOT local /etc/passwd entries --
